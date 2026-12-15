@@ -61,7 +61,23 @@ for (const s of SIM_ROUTE.signals) {
 
 push(
   '',
-  '## 4. Ghi chú dữ liệu',
+  '## 4. Chỉ dẫn làn (OSM)',
+  ''
+)
+if (SIM_ROUTE.lanes.length) {
+  push('| Km | Hướng đi | Làn (trái → phải; in đậm là làn nên đi) | Nguồn | Ghi chú |', '| --- | --- | --- | --- | --- |')
+  const dirName = { left: 'trái', straight: 'thẳng', right: 'phải' }
+  for (const l of SIM_ROUTE.lanes) {
+    const laneText = l.lanes.map((x) => (x.active ? `**${x.dirs.map((d) => dirName[d]).join('+')}**` : x.dirs.map((d) => dirName[d]).join('+'))).join(' | ')
+    push(`| ${n1(l.km)} | ${l.title} | ${laneText} | ${l.source} | ${l.note} |`)
+  }
+} else {
+  push('OpenStreetMap không có thẻ turn:lanes hợp lệ trên cung đường này.')
+}
+
+push(
+  '',
+  '## 5. Ghi chú dữ liệu',
   '',
   SIM_ROUTE.note,
   '',

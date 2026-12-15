@@ -123,7 +123,8 @@ export default function App() {
     : nextSign
       ? { kind: 'sign', near: nextSign.remaining <= 350, sign: nextSign, title: nextSign.title, sub: nextSign.road, remaining: nextSign.remaining }
       : null
-  const lane = simActive && !simDone && simTick?.lane && simTick.lane.remaining <= 800 ? simTick.lane : null
+  const nextLane = simActive && !simDone ? simTick?.lane : null
+  const lane = nextLane && nextLane.remaining <= 800 ? nextLane : null
 
   const filteredSigns = useMemo(() => {
     if (filter === 'traffic') return []
@@ -660,9 +661,9 @@ export default function App() {
                   </>
                 ) : (
                   <span className="drive__alert-text">
-                    <em>Biển kế tiếp</em>
-                    <strong>Sắp hết tuyến</strong>
-                    <span>{hudRoad}</span>
+                    <em>{nextLane ? 'Chuẩn bị rẽ' : 'Biển kế tiếp'}</em>
+                    <strong>{nextLane ? nextLane.title : 'Sắp hết tuyến'}</strong>
+                    <span>{nextLane ? `${hudRoad} · còn ${formatDistance(nextLane.remaining)}` : hudRoad}</span>
                   </span>
                 )}
               </div>

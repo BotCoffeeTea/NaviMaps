@@ -26,8 +26,8 @@ npm run build
   trên bản đồ; HUD đổi giới hạn theo từng đoạn; báo cáo tốc độ giới hạn và biển báo trên tuyến.
 - **Cảnh báo tốc độ và biển báo**: HUD báo «Sắp tới» khi còn ≤ 350 m tới biển kế tiếp, báo
   vượt giới hạn kèm nút đưa tốc độ về giới hạn.
-- **Chỉ dẫn làn**: thẻ làn tự vẽ (mũi tên SVG) hiện khi còn ≤ 800 m tới điểm rẽ trên tuyến
-  mô phỏng; đánh dấu làn nên đi. Dữ liệu làn là dữ liệu mô phỏng, nguồn ghi trong `simulation.js`.
+- **Chỉ dẫn làn**: thẻ làn tự vẽ (mũi tên SVG) hiện khi còn ≤ 800 m tới điểm rẽ có thẻ
+  `turn:lanes` trong OpenStreetMap; đánh dấu làn nên đi.
 - **Chế độ lái xe**: lớp toàn màn hình nền tối cho mô phỏng: tốc độ lớn, biển giới hạn,
   cảnh báo biển kế tiếp, chỉ dẫn làn, tiến độ và nút Tạm dừng/Báo cáo/Về bản đồ.
 - **Sáng/tối**, giao diện kính mờ, tấm chi tiết trượt lên, có phím tắt `Ctrl/Cmd + K`.
@@ -38,9 +38,10 @@ Toạ độ và nội dung trong `src/data/traffic.js` là **dữ liệu mẫu**
 không phải dữ liệu chính thức. Muốn dùng dữ liệu thật, thay danh sách `SIGNS` và `TRAFFIC`
 bằng dữ liệu từ API của bạn. Bản đồ nền cần Internet.
 
-Dữ liệu mô phỏng test nằm ở `src/data/simulation.js` (tuyến OSRM, maxspeed và biển báo
-tham chiếu OpenStreetMap, ngày 15/12/2026). Chạy `npm run simulate` để chạy mô phỏng bằng
-Node và ghi báo cáo `MO-PHONG-BAC-GIANG-KINH-BAC.md`.
+Dữ liệu mô phỏng test nằm ở `src/data/simulation.js` (tuyến OSRM) và
+`src/data/simulation-osm.js` (tệp tự động tạo từ OpenStreetMap: maxspeed, biển báo,
+đèn tín hiệu, `turn:lanes`; ngày 15/12/2026). Chạy `npm run osm` để lấy lại dữ liệu OSM,
+`npm run simulate` để chạy mô phỏng bằng Node và ghi báo cáo `MO-PHONG-BAC-GIANG-KINH-BAC.md`.
 
 ## Cấu trúc
 
@@ -52,8 +53,10 @@ src/
   components/LaneGuide.jsx thẻ chỉ dẫn làn, mũi tên làn vẽ bằng SVG
   data/traffic.js          dữ liệu mẫu, nhãn, hàm khoảng cách
   data/simulation.js       cung đường mô phỏng Bắc Giang – Kinh Bắc, mô phỏng tốc độ
+  data/simulation-osm.js   dữ liệu OSM tự động tạo cho cung đường mô phỏng
   styles.css               giao diện sáng/tối, responsive
 scripts/mo-phong.mjs       chạy mô phỏng, ghi báo cáo
+scripts/lay-du-lieu-osm.mjs lấy dữ liệu thật từ OpenStreetMap cho cung đường
 ```
 
 ## Ghi chú về APK trong `releases/`

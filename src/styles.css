@@ -1174,16 +1174,21 @@ button { font-family: inherit; }
 .laneguide__title { display: block; margin-top: 4px; font-size: 14px; color: var(--text); line-height: 1.3; }
 .laneguide__lanes { display: flex; gap: 8px; margin-top: 9px; }
 .laneguide__lane {
-  width: 48px;
+  min-width: 48px;
   height: 58px;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 6px;
   border-radius: 11px;
   border: 1.5px solid var(--line);
   background: rgba(100, 116, 139, 0.1);
   color: var(--muted);
 }
-.laneguide__lane svg { width: 30px; height: 42px; display: block; }
+.laneguide__lane.is-multi { min-width: 0; padding: 0 6px; gap: 1px; }
+.laneguide__lane svg { width: 30px; height: 42px; display: block; flex: 0 1 auto; min-width: 0; }
+.laneguide__lane.is-multi svg { width: 16px; height: 34px; flex: none; }
 .laneguide__lane.is-active { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28); }
 .laneguide__note { margin: 8px 0 0; font-size: 11px; color: var(--muted); line-height: 1.45; }
 .laneguide--map .laneguide__note { display: none; }
@@ -1569,8 +1574,10 @@ button { font-family: inherit; }
 
   .laneguide--map { left: 10px; right: 10px; bottom: 208px; transform: none; width: auto; padding: 9px 11px 10px; border-radius: 15px; }
   .laneguide__lanes { gap: 6px; }
-  .laneguide__lane { width: 38px; height: 46px; border-radius: 9px; }
+  .laneguide__lane { min-width: 38px; height: 46px; border-radius: 9px; padding: 0 5px; }
+  .laneguide__lane.is-multi { padding: 0 4px; }
   .laneguide__lane svg { width: 24px; height: 34px; }
+  .laneguide__lane.is-multi svg { width: 13px; height: 28px; }
   .laneguide--map .laneguide__title { font-size: 12.5px; }
   .laneguide--map .laneguide__dist { font-size: 10px; }
 
@@ -1595,8 +1602,9 @@ button { font-family: inherit; }
   .drive__road strong { font-size: 16px; }
   .drive .laneguide { padding: 10px 12px; border-radius: 14px; }
   .drive .laneguide__title { font-size: 14px; }
-  .drive .laneguide__lane { width: 44px; height: 54px; }
+  .drive .laneguide__lane { min-width: 44px; height: 54px; }
   .drive .laneguide__lane svg { width: 28px; height: 40px; }
+  .drive .laneguide__lane.is-multi svg { width: 14px; height: 30px; }
   .drive__controls { gap: 8px; }
   .drive__btn { min-height: 46px; padding: 0 10px; font-size: 12.5px; border-radius: 14px; }
   .drive__btn--ghost { flex: 0 0 auto; }

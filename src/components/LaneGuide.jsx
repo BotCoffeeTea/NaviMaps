@@ -1,4 +1,4 @@
-// Chỉ dẫn làn: mũi tên SVG tự vẽ, không dùng tài sản từ ứng dụng khác.
+// Chỉ dẫn làn: mũi tên SVG tự vẽ, dữ liệu làn lấy từ turn:lanes của OpenStreetMap.
 
 import { formatDistance } from '../data/traffic.js'
 
@@ -8,14 +8,14 @@ const ARROW_PATHS = {
   right: 'M13 42V26c0-6 4-10 10-10h4m0 0-6-6m6 6-6 6'
 }
 
-const LANE_NAMES = { left: 'rẽ trái', straight: 'đi thẳng', right: 'rẽ phải' }
+const DIR_NAMES = { left: 'rẽ trái', straight: 'đi thẳng', right: 'rẽ phải' }
 
 export default function LaneGuide({ lane, className = '' }) {
   if (!lane) return null
   return (
     <section className={`laneguide ${className}`} aria-label="Chỉ dẫn làn">
       <header className="laneguide__head">
-        <span className="laneguide__eyebrow">Chỉ dẫn làn · Mô phỏng</span>
+        <span className="laneguide__eyebrow">Chỉ dẫn làn · OSM</span>
         <span className="laneguide__dist">còn {formatDistance(lane.remaining)}</span>
       </header>
       <strong className="laneguide__title">{lane.title}</strong>
@@ -23,13 +23,15 @@ export default function LaneGuide({ lane, className = '' }) {
         {lane.lanes.map((l, i) => (
           <span
             key={i}
-            className={`laneguide__lane ${l.active ? 'is-active' : ''}`}
-            title={`Làn ${i + 1} · ${LANE_NAMES[l.dir]}${l.active ? ' · làn nên đi' : ''}`}
+            className={`laneguide__lane ${l.active ? 'is-active' : ''} ${l.dirs.length > 1 ? 'is-multi' : ''}`}
+            title={`Làn ${i + 1} · ${l.dirs.map((d) => DIR_NAMES[d]).join(', ')}${l.active ? ' · làn nên đi' : ''}`}
           >
-            <svg viewBox="0 0 36 48" fill="none" stroke="currentColor" strokeWidth="4.5"
-              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d={ARROW_PATHS[l.dir]} />
-            </svg>
+            {l.dirs.map((d) => (
+              <svg key={d} viewBox="0 0 36 48" fill="none" stroke="currentColor" strokeWidth="4.5"
+                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={ARROW_PATHS[d]} />
+              </svg>
+            ))}
           </span>
         ))}
       </div>
