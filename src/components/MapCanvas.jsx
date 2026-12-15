@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import maplibregl from 'maplibre-gl'
 import { CITY, SIGNS, TRAFFIC, TRAFFIC_LEVELS, isCamera } from '../data/traffic.js'
-import { SIM_ROUTE, getSimulationRun, simStateAt, SIM_TIME_SCALE } from '../data/simulation.js'
+import { SIM_TIME_SCALE } from '../data/simulation.js'
 import { signMarkup } from './signMarkup.js'
 
 const STYLES = {
@@ -10,11 +10,6 @@ const STYLES = {
 }
 
 const EMPTY = { type: 'FeatureCollection', features: [] }
-const SIM_LINE = {
-  type: 'Feature',
-  properties: {},
-  geometry: { type: 'LineString', coordinates: SIM_ROUTE.coords }
-}
 
 // Hai biển cách nhau dưới ngưỡng này (theo pixel màn hình) sẽ gộp thành một cụm.
 const CLUSTER_RADIUS = 46
@@ -42,7 +37,7 @@ function trafficGeoJSON() {
 }
 
 const MapCanvas = forwardRef(function MapCanvas(
-  { theme, mode3d, filter, selected, route, simActive, simRun, simPaused, onSimTick, onSimEnd, onSelect, onMoveEnd, onUserPan },
+  { theme, mode3d, filter, selected, route, simActive, simRun, simPaused, simData, simRunner, simScale = SIM_TIME_SCALE, onSimTick, onSimEnd, onSelect, onMoveEnd, onUserPan },
   ref
 ) {
   const container = useRef(null)
@@ -66,9 +61,16 @@ const MapCanvas = forwardRef(function MapCanvas(
   const simRef = useRef({ active: false, raf: null, timer: null, markers: [] })
   const simTickRef = useRef(onSimTick)
   const simEndRef = useRef(onSimEnd)
+  const simDataRef = useRef(simData)
+  const simRunnerRef = useRef(simRunner)
+  const simScaleRef = useRef(simScale)
+  const simLineRef = useRef(EMPTY)
 
   simActiveRef.current = simActive
   simPausedRef.current = simPaused
+  simDataRef.current = simData
+  simRunnerRef.current = simRunner
+  simScaleRef.current = simScale
   simTickRef.current = onSimTick
   simEndRef.current = onSimEnd
   filterRef.current = filter
@@ -89,10 +91,13 @@ const MapCanvas = forwardRef(function MapCanvas(
     fitRoute(coords) {
       if (!coords?.length || !mapRef.current) return
       const bounds = coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]))
+      const narrow = window.innerWidth <= MOBILE_MAX_WIDTH
       mapRef.current.fitBounds(bounds, {
-        padding: { top: 150, bottom: 230, left: 430, right: 390 },
+        padding: narrow
+          ? { top: 110, bottom: 210, left: 20, right: 20 }
+          : { top: 150, bottom: 230, left: 430, right: 390 },
         maxZoom: 15.6,
-        pitch: 45,
+        pitch: narrow ? 0 : 45,
         duration: 1200
       })
     }
@@ -298,7 +303,7 @@ const MapCanvas = forwardRef(function MapCanvas(
 
   function syncSim(map) {
     const src = map.getSource('sim-route')
-    if (src) src.setData(simActiveRef.current ? SIM_LINE : EMPTY)
+    if (src) src.setData(simActiveRef.current ? simLineRef.current : EMPTY)
   }
 
   function clearSim() {
@@ -308,6 +313,7 @@ const MapCanvas = forwardRef(function MapCanvas(
     for (const marker of store.markers) marker.remove()
     simRef.current = { active: false, raf: null, timer: null, markers: [] }
     simActiveRef.current = false
+    simLineRef.current = EMPTY
     const map = mapRef.current
     if (map?.getSource('sim-route')) map.getSource('sim-route').setData(EMPTY)
   }
@@ -485,7 +491,14 @@ const MapCanvas = forwardRef(function MapCanvas(
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !simActive) return
+    const data = simData
+    const runner = simRunner
+    if (!map || !simActive || !data || !runner) return
+    simLineRef.current = {
+      type: 'Feature',
+      properties: {},
+      geometry: { type: 'LineString', coordinates: data.coords }
+    }
     simActiveRef.current = true
     syncSim(map)
 
@@ -499,9 +512,9 @@ const MapCanvas = forwardRef(function MapCanvas(
 
     // Chờ danh sách thu gọn và bản đồ đổi kích thước (mobile) xong mới căn tuyến,
     // vì setPadding lúc đó sẽ dừng chuyển động fitBounds.
-    const bounds = SIM_ROUTE.coords.reduce(
+    const bounds = data.coords.reduce(
       (b, c) => b.extend(c),
-      new maplibregl.LngLatBounds(SIM_ROUTE.coords[0], SIM_ROUTE.coords[0])
+      new maplibregl.LngLatBounds(data.coords[0], data.coords[0])
     )
     store.timer = setTimeout(() => {
       store.timer = null
@@ -517,7 +530,7 @@ const MapCanvas = forwardRef(function MapCanvas(
 
     // Ở mức zoom xa, các biển gần nhau sẽ đè nhau: ưu tiên biển tốc độ quan trọng
     // (100, 50, 40) và giữ khoảng cách tối thiểu 34px giữa các biển đang hiển thị.
-    const signEntries = SIM_ROUTE.signs.map((sign) => {
+    const signEntries = data.signs.map((sign) => {
       const priority = sign.type === 'speed' ? (sign.value >= 100 ? 12 : sign.value <= 50 ? 11 : 9) : 4
       const el = document.createElement('div')
       el.className = 'marker marker--sim'
@@ -537,7 +550,7 @@ const MapCanvas = forwardRef(function MapCanvas(
     map.on('zoom', layoutSigns)
     map.on('resize', layoutSigns)
     layoutSigns()
-    ;[[SIM_ROUTE.start, 'sim-place--start', 'bottom', [0, -14]], [SIM_ROUTE.end, 'sim-place--end', 'top', [0, 12]]]
+    ;[[data.start, 'sim-place--start', 'bottom', [0, -14]], [data.end, 'sim-place--end', 'top', [0, 12]]]
       .forEach(([place, cls, anchor, offset]) => {
         const el = document.createElement('div')
         el.className = `sim-place ${cls}`
@@ -548,9 +561,9 @@ const MapCanvas = forwardRef(function MapCanvas(
     const carEl = document.createElement('div')
     carEl.className = 'sim-car'
     carEl.innerHTML = '<span class="sim-car__pulse"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20 21l-8-4.2L4 21 12 2.5z" fill="#fff"/></svg>'
-    const car = addMarker(carEl, SIM_ROUTE.start.coords, { rotationAlignment: 'map' })
+    const car = addMarker(carEl, data.start.coords, { rotationAlignment: 'map' })
 
-    const run = getSimulationRun()
+    const run = runner.run
     let tSim = 0
     let last = performance.now()
     let lastTick = 0
@@ -559,9 +572,9 @@ const MapCanvas = forwardRef(function MapCanvas(
       if (!store.active || simRef.current !== store) return
       const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
       last = now
-      if (!simPausedRef.current) tSim = Math.min(run.totalSec, tSim + dt * SIM_TIME_SCALE)
+      if (!simPausedRef.current) tSim = Math.min(run.totalSec, tSim + dt * simScaleRef.current)
 
-      const state = simStateAt(tSim)
+      const state = runner.stateAt(tSim)
       car.setLngLat(state.coords)
       car.setRotation(state.bearing)
 
@@ -583,7 +596,7 @@ const MapCanvas = forwardRef(function MapCanvas(
       map.off('resize', layoutSigns)
       clearSim()
     }
-  }, [simActive, simRun])
+  }, [simActive, simRun, simData, simRunner, simScale])
 
   useEffect(() => {
     const map = mapRef.current

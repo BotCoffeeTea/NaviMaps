@@ -22,6 +22,12 @@ npm run build
 - **Tìm kiếm** địa điểm và biển báo, lọc theo nhóm, danh sách sắp xếp theo khoảng cách.
 - **Chỉ đường**: gọi OSRM công khai, vẽ tuyến trên bản đồ, hiện km và phút; tự dùng
   tuyến ước tính nếu dịch vụ không trả lời.
+- **Tuyến toàn quốc (34 tỉnh thành)**: chọn điểm đi/đến trong 34 tỉnh thành; OSRM tính
+  tuyến, Valhalla lấy giới hạn tốc độ và đèn tín hiệu dọc tuyến từ OSM, OSRM trả chỉ dẫn
+  làn từ `turn:lanes` OSM. Tuyến dài được chia đoạn ≤140 km để lấy dữ liệu OSM; biển báo
+  và chỉ dẫn làn hiện khi mô phỏng tuyến (nút «Mô phỏng tuyến») và trong chế độ lái xe.
+  Có thanh tiến độ, nút Huỷ, tự thử lại khi lỗi mạng, tự chuyển nguồn OSRM dự phòng và
+  nút «Thử lại» / «Thử lại dữ liệu OSM» khi máy chủ lỗi hoặc thiếu dữ liệu.
 - **Mô phỏng test**: cung đường Phường Bắc Giang → Phường Kinh Bắc (19,6 km) chạy tự động
   trên bản đồ; HUD đổi giới hạn theo từng đoạn; báo cáo tốc độ giới hạn và biển báo trên tuyến.
 - **Cảnh báo tốc độ và biển báo**: HUD báo «Sắp tới» khi còn ≤ 350 m tới biển kế tiếp, báo
@@ -43,6 +49,14 @@ Dữ liệu mô phỏng test nằm ở `src/data/simulation.js` (tuyến OSRM) v
 đèn tín hiệu, `turn:lanes`; ngày 15/12/2026). Chạy `npm run osm` để lấy lại dữ liệu OSM,
 `npm run simulate` để chạy mô phỏng bằng Node và ghi báo cáo `MO-PHONG-BAC-GIANG-KINH-BAC.md`.
 
+Dữ liệu tuyến toàn quốc lấy trực tiếp khi người dùng lập tuyến: `src/data/nationalRoute.js`
+gọi OSRM và Valhalla. Nguồn OSRM chính là `routing.openstreetmap.de/routed-car` (FOSSGIS),
+tự chuyển sang `router.project-osrm.org` nếu nguồn chính lỗi. Valhalla dùng
+`valhalla1.openstreetmap.de`; mỗi đoạn được thử tối đa 3 lần, thời gian chờ tăng dần. Giới
+hạn thiếu trong OSM dùng mặc định 50 km/h (cao tốc 100 km/h), nguồn
+ghi «Mặc định»; đoạn không lấy được dữ liệu OSM được ghi rõ trong báo cáo tuyến và có nút
+«Thử lại dữ liệu OSM» để tải lại riêng phần dữ liệu OSM mà không tính lại tuyến.
+
 ## Cấu trúc
 
 ```
@@ -52,8 +66,9 @@ src/
   components/signMarkup.js biểu tượng biển báo/camera vẽ bằng SVG
   components/LaneGuide.jsx thẻ chỉ dẫn làn, mũi tên làn vẽ bằng SVG
   data/traffic.js          dữ liệu mẫu, nhãn, hàm khoảng cách
-  data/simulation.js       cung đường mô phỏng Bắc Giang – Kinh Bắc, mô phỏng tốc độ
+  data/simulation.js       bộ máy mô phỏng dùng chung, cung đường mẫu Bắc Giang – Kinh Bắc
   data/simulation-osm.js   dữ liệu OSM tự động tạo cho cung đường mô phỏng
+  data/nationalRoute.js    34 tỉnh thành, lập tuyến OSRM + dữ liệu OSM dọc tuyến
   styles.css               giao diện sáng/tối, responsive
 scripts/mo-phong.mjs       chạy mô phỏng, ghi báo cáo
 scripts/lay-du-lieu-osm.mjs lấy dữ liệu thật từ OpenStreetMap cho cung đường

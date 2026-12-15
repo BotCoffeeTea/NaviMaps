@@ -63,6 +63,13 @@ const cameraRedSVG = wrap(`
   <circle cx="17" cy="24" r="3.2" fill="#be123c"/>
 `)
 
+const trafficSignalSVG = wrap(`
+  <rect x="15" y="4" width="18" height="40" rx="7" fill="#0f172a"/>
+  <circle cx="24" cy="13" r="4" fill="#f43f5e"/>
+  <circle cx="24" cy="24" r="4" fill="#fbbf24"/>
+  <circle cx="24" cy="35" r="4" fill="#22c55e"/>
+`)
+
 const cameraComboSVG = wrap(`
   <rect x="4" y="8" width="40" height="32" rx="10" fill="#1d4ed8"/>
   <rect x="11" y="17" width="19" height="14" rx="3" fill="#ffffff"/>
@@ -85,6 +92,7 @@ export function signMarkup(type, value) {
     case 'railway': html = railwaySVG; break
     case 'no_motorbike': html = noMotorbikeSVG; break
     case 'no_overtaking': html = noOvertakingSVG; break
+    case 'traffic_signal': html = trafficSignalSVG; break
     case 'camera_speed': html = cameraSVG; break
     case 'camera_redlight': html = cameraRedSVG; break
     case 'camera_combo': html = cameraComboSVG; break

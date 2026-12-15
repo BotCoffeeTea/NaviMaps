@@ -6,7 +6,8 @@ import {
   CITY, PLACES, SIGNS, TRAFFIC, TRAFFIC_LEVELS, SIGN_LABELS, SIGN_GROUPS,
   isCamera, signTitle, haversine, formatDistance
 } from './data/traffic.js'
-import { SIM_ROUTE, getSimulationRun } from './data/simulation.js'
+import { SIM_ROUTE, createSimRunner, SIM_TIME_SCALE } from './data/simulation.js'
+import { PROVINCES, planNationalRoute, retryNationalTrace } from './data/nationalRoute.js'
 
 const Icon = ({ name, size = 18 }) => {
   const paths = {
@@ -59,11 +60,20 @@ const Brand = () => (
 )
 
 const n1 = (v) => v.toFixed(1).replace('.', ',')
-const SIM_RUN = getSimulationRun()
+const cleanError = (e) => String(e?.message || 'lỗi mạng').replace(/\.$/, '')
+const DEMO_RUNNER = createSimRunner(SIM_ROUTE)
+const tripToRoute = (trip) => ({
+  coords: trip.coords,
+  distance: trip.distanceKm * 1000,
+  minutes: trip.osrmMinutes,
+  target: { road: trip.name },
+  national: true
+})
 
 export default function App() {
   const mapRef = useRef(null)
   const searchRef = useRef(null)
+  const tripAbortRef = useRef(null)
   const [theme, setTheme] = useState('light')
   const [mode3d, setMode3d] = useState(true)
   const [filter, setFilter] = useState('all')
@@ -75,7 +85,15 @@ export default function App() {
   const [route, setRoute] = useState(null)
   const [routeBusy, setRouteBusy] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(true)
-  const [simActive, setSimActive] = useState(false)
+  const [fromId, setFromId] = useState('ha-noi')
+  const [toId, setToId] = useState('bac-ninh')
+  const [trip, setTrip] = useState(null)
+  const [tripBusy, setTripBusy] = useState(false)
+  const [tripStatus, setTripStatus] = useState('')
+  const [tripError, setTripError] = useState('')
+  const [tripProgress, setTripProgress] = useState(null)
+  const [tripRetrying, setTripRetrying] = useState(false)
+  const [sim, setSim] = useState(null)
   const [simRun, setSimRun] = useState(0)
   const [simPaused, setSimPaused] = useState(false)
   const [simTick, setSimTick] = useState(null)
@@ -108,12 +126,16 @@ export default function App() {
     return { list, nearestLimit, nearestCamera: cameras[0] ?? null }
   }, [center])
 
+  const simActive = !!sim
+  const simData = sim?.data ?? null
+  const simRunData = sim?.runner?.run ?? null
+  const isTripSim = sim?.kind === 'trip'
   const limit = measured.nearestLimit?.value ?? 50
   const hudLimit = simActive && simTick ? simTick.limit : limit
   const hudSpeed = simActive && simTick ? Math.round(simTick.speed) : speed
   const hudSpeeding = hudSpeed > hudLimit
   const hudRoad = simActive
-    ? (simTick?.road ?? SIM_ROUTE.start.ward)
+    ? (simTick?.road ?? simData?.start?.ward ?? '')
     : (measured.nearestLimit?.road ?? 'Chưa xác định')
   const simDone = simActive && simTick?.progress >= 1
   // Một nguồn cảnh báo dùng chung cho HUD và chế độ lái: vượt giới hạn trước, rồi biển kế tiếp.
@@ -197,7 +219,7 @@ export default function App() {
     }
   }
 
-  const startSimulation = () => {
+  const startSimFrom = (data, runner, kind, scale) => {
     setSelected(null)
     setRoute(null)
     setSearchOpen(false)
@@ -205,17 +227,139 @@ export default function App() {
     setSimTick(null)
     setSimPaused(false)
     setShowSimReport(false)
+    setSim({ data, runner, scale, kind })
     setSimRun((n) => n + 1)
-    setSimActive(true)
+  }
+
+  const startSimulation = () => {
+    startSimFrom(SIM_ROUTE, DEMO_RUNNER, 'demo', SIM_TIME_SCALE)
+  }
+
+  const startTripSimulation = (data = trip) => {
+    if (!data) return
+    const runner = createSimRunner(data)
+    // Tuyến dài: tăng tốc độ thời gian để mô phỏng kết thúc trong ~45 giây thực.
+    const scale = Math.max(SIM_TIME_SCALE, Math.ceil(runner.run.totalSec / 45))
+    startSimFrom(data, runner, 'trip', scale)
+  }
+
+  const restartSimulation = () => {
+    if (sim?.kind === 'trip' && simData) startTripSimulation(simData)
+    else startSimulation()
   }
 
   const stopSimulation = () => {
-    setSimActive(false)
+    const wasTrip = sim?.kind === 'trip'
+    setSim(null)
     setSimPaused(false)
     setShowSimReport(false)
     setDriveMode(false)
     setSimTick(null)
+    if (wasTrip && trip) setRoute(tripToRoute(trip))
   }
+
+  const clearRoute = () => {
+    setRoute(null)
+    setTrip(null)
+    setTripStatus('')
+    setTripError('')
+  }
+
+  const cancelTrip = () => {
+    tripAbortRef.current?.abort()
+  }
+
+  const traceProgressText = (p, action) => {
+    if (p.stage !== 'trace') return 'Đang dựng biển báo và chỉ dẫn làn…'
+    const base = `Đang ${action} dữ liệu OSM`
+    return p.total > 1 ? `${base}… (${p.done}/${p.total} đoạn)` : `${base}…`
+  }
+
+  const tripSummary = (data) => {
+    const speedCount = data.signs.filter((s) => s.type === 'speed').length
+    return `${speedCount} biển tốc độ, ${data.signals.length} đèn tín hiệu, ${data.lanes.length} điểm làn.`
+  }
+
+  const tripStatusText = (data) => (data.traceStatus === 'full'
+    ? `Đã tải đủ dữ liệu OSM (${data.osrmHost}): ${tripSummary(data)}`
+    : `Tuyến dùng giới hạn mặc định cho ${data.failedChunks}/${data.chunkCount} đoạn vì thiếu dữ liệu OSM. ${tripSummary(data)}`)
+
+  const applyTrip = (data, fit = false) => {
+    setTrip(data)
+    setRoute(tripToRoute(data))
+    if (!fit) return
+    // Trên điện thoại, thu gọn danh sách để thẻ tuyến và nút mô phỏng không bị che;
+    // chờ bố cục ổn định rồi mới căn tuyến (setPadding lúc đổi bố cục sẽ dừng fitBounds).
+    const narrow = window.innerWidth <= 900
+    if (narrow) setSheetOpen(false)
+    setTimeout(() => mapRef.current?.fitRoute(data.coords), narrow ? 260 : 0)
+  }
+
+  async function planTrip() {
+    const from = PROVINCES.find((p) => p.id === fromId)
+    const to = PROVINCES.find((p) => p.id === toId)
+    if (!from || !to) return
+    if (from.id === to.id) {
+      setTripError('Chọn điểm đi và điểm đến khác nhau.')
+      setTripStatus('')
+      return
+    }
+    tripAbortRef.current?.abort()
+    const controller = new AbortController()
+    tripAbortRef.current = controller
+    setTripBusy(true)
+    setTripError('')
+    setTripProgress({ stage: 'routing', done: 0, total: 0 })
+    setTripStatus('Đang tính tuyến OSRM…')
+    setSelected(null)
+    setSearchOpen(false)
+    try {
+      const data = await planNationalRoute(from, to, (p) => {
+        setTripProgress(p)
+        setTripStatus(p.stage === 'routing' ? 'Đang tính tuyến OSRM…' : traceProgressText(p, 'tải'))
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      applyTrip(data, true)
+      setTripStatus(tripStatusText(data))
+    } catch (e) {
+      if (e?.name === 'AbortError') setTripStatus('')
+      else {
+        setTripError(`Không lập được tuyến: ${cleanError(e)}.`)
+        setTripStatus('')
+      }
+    } finally {
+      if (tripAbortRef.current === controller) {
+        tripAbortRef.current = null
+        setTripBusy(false)
+        setTripProgress(null)
+      }
+    }
+  }
+
+  async function retryTrace() {
+    if (!trip || tripRetrying) return
+    setTripRetrying(true)
+    setTripError('')
+    setTripStatus('Đang tải lại dữ liệu OSM…')
+    try {
+      const data = await retryNationalTrace(trip, (p) => setTripStatus(traceProgressText(p, 'tải lại')))
+      applyTrip(data)
+      setTripStatus(tripStatusText(data))
+    } catch (e) {
+      setTripError(`Không tải lại được dữ liệu OSM: ${cleanError(e)}.`)
+      setTripStatus('')
+      // Trên điện thoại, mở bảng để thông báo lỗi và nút thử lại không bị che.
+      if (window.innerWidth <= 900) setSheetOpen(true)
+    } finally {
+      setTripRetrying(false)
+    }
+  }
+
+  const tripPercent = !tripProgress
+    ? 0
+    : tripProgress.stage === 'trace' && tripProgress.total > 0
+      ? Math.round((tripProgress.done / tripProgress.total) * 90) + 5
+      : tripProgress.stage === 'build' ? 96 : 6
 
   const counts = {
     all: SIGNS.length,
@@ -236,6 +380,9 @@ export default function App() {
         simActive={simActive}
         simRun={simRun}
         simPaused={simPaused}
+        simData={simData}
+        simRunner={sim?.runner ?? null}
+        simScale={sim?.scale ?? SIM_TIME_SCALE}
         onSimTick={setSimTick}
         onSimEnd={() => setShowSimReport(true)}
         onSelect={selectSign}
@@ -319,6 +466,62 @@ export default function App() {
                 </li>
               ))}
             </ul>
+          )}
+        </div>
+
+        <div className="planner">
+          <div className="planner__head">
+            <span className="planner__icon"><Icon name="route" size={15} /></span>
+            <strong>Tuyến toàn quốc</strong>
+            <em>34 tỉnh thành · OSM</em>
+          </div>
+          <div className="planner__row">
+            <label>
+              <span>Điểm đi</span>
+              <select value={fromId} onChange={(e) => { setFromId(e.target.value); setTripError('') }} aria-label="Điểm đi">
+                {PROVINCES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Điểm đến</span>
+              <select value={toId} onChange={(e) => { setToId(e.target.value); setTripError('') }} aria-label="Điểm đến">
+                {PROVINCES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <button className="btn btn--primary planner__btn" onClick={planTrip} disabled={tripBusy}>
+            <Icon name="route" size={15} />
+            {tripBusy ? 'Đang lập tuyến…' : 'Lập tuyến & dữ liệu OSM'}
+          </button>
+          {tripBusy && (
+            <div className="planner__progress" role="status" aria-live="polite">
+              <div className="planner__bar" aria-hidden="true"><span style={{ width: `${tripPercent}%` }} /></div>
+              <div className="planner__msg-row">
+                <span className="planner__status">{tripStatus}</span>
+                <button type="button" className="planner__link" onClick={cancelTrip}>Huỷ</button>
+              </div>
+            </div>
+          )}
+          {!tripBusy && tripError && (
+            <div className="planner__msg is-error" role="alert">
+              <span>{tripError}</span>
+              <button type="button" className="planner__link" onClick={planTrip}>Thử lại</button>
+            </div>
+          )}
+          {!tripBusy && !tripError && trip && tripStatus && (
+            <span className="planner__status is-ok">{tripStatus}</span>
+          )}
+          {!tripBusy && trip && trip.traceStatus !== 'full' && (
+            <div className="planner__msg is-warn" role="status">
+              <span>
+                {trip.traceStatus === 'default'
+                  ? `Chưa lấy được dữ liệu OSM (${trip.chunkCount} đoạn). Tuyến đang dùng giới hạn mặc định.`
+                  : `Thiếu dữ liệu OSM cho ${trip.failedChunks}/${trip.chunkCount} đoạn. Đoạn thiếu dùng giới hạn mặc định.`}
+              </span>
+              <button type="button" className="planner__link" onClick={retryTrace} disabled={tripRetrying}>
+                {tripRetrying ? 'Đang tải lại…' : 'Thử lại dữ liệu OSM'}
+              </button>
+            </div>
           )}
         </div>
 
@@ -497,16 +700,28 @@ export default function App() {
       )}
 
       {route && (
-        <div className="routecard">
+        <div className={`routecard ${route.national ? 'routecard--national' : ''}`}>
           <div className="routecard__icon"><Icon name="route" size={20} /></div>
           <div className="routecard__body">
             <strong>Tuyến đến {route.target.road}</strong>
             <span>
               {formatDistance(route.distance)} · {Math.max(1, Math.round(route.minutes))} phút
-              {route.approx ? ' · ước tính' : ' · OSRM'}
+              {route.approx ? ' · ước tính' : route.national ? ` · ${trip?.source || 'OSRM + Valhalla (OSM)'}${trip?.traceStatus && trip.traceStatus !== 'full' ? ' · thiếu dữ liệu' : ''}` : ' · OSRM'}
+              {route.national && trip ? ` · ${trip.signs.filter((s) => s.type === 'speed').length} biển · ${trip.signals.length} đèn · ${trip.lanes.length} làn` : ''}
             </span>
           </div>
-          <button onClick={() => setRoute(null)} className="btn btn--ghost">Xoá tuyến</button>
+          {route.national && trip && trip.traceStatus !== 'full' && (
+            <button onClick={retryTrace} className="btn btn--ghost routecard__sim routecard__retry" disabled={tripRetrying}>
+              {tripRetrying ? 'Đang tải lại…' : 'Thử lại dữ liệu OSM'}
+            </button>
+          )}
+          {route.national && trip && (
+            <button onClick={() => startTripSimulation()} className="btn btn--primary routecard__sim">
+              <Icon name="route" size={15} />
+              Mô phỏng tuyến
+            </button>
+          )}
+          <button onClick={clearRoute} className="btn btn--ghost">Xoá tuyến</button>
         </div>
       )}
 
@@ -514,20 +729,23 @@ export default function App() {
         <div className="simcard" role="status">
           <div className="simcard__icon"><Icon name="route" size={20} /></div>
           <div className="simcard__body">
-            <strong>{simDone ? 'Mô phỏng test đã xong' : 'Mô phỏng test'} · Bắc Giang → Kinh Bắc</strong>
+            <strong>
+              {simDone ? (isTripSim ? 'Đã đến nơi' : 'Mô phỏng test đã xong') : (isTripSim ? 'Mô phỏng tuyến OSM' : 'Mô phỏng test')}
+              {' · '}{simData.start.short} → {simData.end.short}
+            </strong>
             <div className="simcard__bar" aria-hidden="true">
               <span style={{ width: `${Math.min(100, Math.round((simTick?.progress ?? 0) * 100))}%` }} />
             </div>
             <span>
               {simTick
-                ? `${n1(simTick.km)} / ${n1(SIM_RUN.totalKm)} km · ${Math.round(simTick.speed)} km/h · giới hạn ${simTick.limit} · ${simTick.road}`
+                ? `${n1(simTick.km)} / ${n1(simRunData.totalKm)} km · ${Math.round(simTick.speed)} km/h · giới hạn ${simTick.limit} · ${simTick.road}`
                 : 'Đang chuẩn bị tuyến…'}
             </span>
           </div>
           <div className="simcard__actions">
             <button className="btn btn--primary" onClick={() => setDriveMode(true)}>Chế độ lái</button>
             {simDone ? (
-              <button className="btn btn--ghost" onClick={startSimulation}>Chạy lại</button>
+              <button className="btn btn--ghost" onClick={restartSimulation}>Chạy lại</button>
             ) : (
               <button className="btn btn--ghost" onClick={() => setSimPaused((v) => !v)}>{simPaused ? 'Chạy tiếp' : 'Tạm dừng'}</button>
             )}
@@ -541,19 +759,19 @@ export default function App() {
 
       {lane && <LaneGuide lane={lane} className="laneguide--map" />}
 
-      {showSimReport && (
+      {showSimReport && sim && (
         <div
           className="simreport-backdrop"
           onClick={(e) => { if (e.target === e.currentTarget) setShowSimReport(false) }}
         >
-          <section className="simreport" role="dialog" aria-modal="true" aria-label="Báo cáo mô phỏng test">
+          <section className="simreport" role="dialog" aria-modal="true" aria-label={isTripSim ? 'Báo cáo tuyến OSM' : 'Báo cáo mô phỏng test'}>
             <header className="simreport__head">
               <div>
-                <span className="simreport__eyebrow">Báo cáo mô phỏng test</span>
-                <h2>{SIM_ROUTE.start.ward} → {SIM_ROUTE.end.ward}</h2>
+                <span className="simreport__eyebrow">{isTripSim ? 'Báo cáo tuyến toàn quốc · OSM' : 'Báo cáo mô phỏng test'}</span>
+                <h2>{simData.start.ward} → {simData.end.ward}</h2>
                 <p>
-                  {SIM_ROUTE.start.place} ({SIM_ROUTE.start.address}) →{' '}
-                  {SIM_ROUTE.end.place} ({SIM_ROUTE.end.address})
+                  {simData.start.place} ({simData.start.address}) →{' '}
+                  {simData.end.place} ({simData.end.address})
                 </p>
               </div>
               <button className="simreport__close" onClick={() => setShowSimReport(false)} aria-label="Đóng báo cáo">
@@ -562,10 +780,10 @@ export default function App() {
             </header>
 
             <div className="simreport__stats">
-              <div><strong>{n1(SIM_RUN.totalKm)}</strong><span>km cung đường</span></div>
-              <div><strong>{n1(SIM_RUN.totalSec / 60)}</strong><span>phút mô phỏng</span></div>
-              <div><strong>{Math.round(SIM_RUN.avgKmh)}</strong><span>km/h trung bình</span></div>
-              <div><strong>{Math.round(SIM_RUN.topKmh)}</strong><span>km/h cao nhất</span></div>
+              <div><strong>{n1(simRunData.totalKm)}</strong><span>km cung đường</span></div>
+              <div><strong>{n1(simRunData.totalSec / 60)}</strong><span>phút mô phỏng</span></div>
+              <div><strong>{Math.round(simRunData.avgKmh)}</strong><span>km/h trung bình</span></div>
+              <div><strong>{Math.round(simRunData.topKmh)}</strong><span>km/h cao nhất</span></div>
             </div>
 
             <h3>Tốc độ giới hạn trên cung đường</h3>
@@ -575,7 +793,7 @@ export default function App() {
                   <tr><th>Km</th><th>Đoạn đường</th><th>Giới hạn</th><th>Nguồn</th></tr>
                 </thead>
                 <tbody>
-                  {SIM_RUN.segments.map((s) => (
+                  {simRunData.segments.map((s) => (
                     <tr key={s.id}>
                       <td className="simreport__km" data-label="Km">
                         {n1(s.fromKm)}–{n1(s.toKm)}
@@ -597,7 +815,7 @@ export default function App() {
 
             <h3>Biển báo trên cung đường</h3>
             <ul className="simreport__signs">
-              {SIM_ROUTE.signs.map((s) => (
+              {simData.signs.map((s) => (
                 <li key={s.id}>
                   <span className="simreport__signicon" dangerouslySetInnerHTML={{ __html: signMarkup(s.type, s.value) }} />
                   <span className="simreport__signtext">
@@ -607,15 +825,17 @@ export default function App() {
                 </li>
               ))}
             </ul>
-            <p className="simreport__signals">
-              Đèn tín hiệu (OSM):{' '}
-              {SIM_ROUTE.signals.map((s) => `${s.road} km ${n1(s.km)}`).join(' · ')}.
-            </p>
+            {simData.signals?.length ? (
+              <p className="simreport__signals">
+                Đèn tín hiệu (OSM):{' '}
+                {simData.signals.map((s) => `${s.road} km ${n1(s.km)}`).join(' · ')}.
+              </p>
+            ) : null}
 
-            <p className="simreport__note">{SIM_ROUTE.note}</p>
+            <p className="simreport__note">{simData.note}</p>
 
             <div className="simreport__foot">
-              <button className="btn btn--primary" onClick={startSimulation}>
+              <button className="btn btn--primary" onClick={restartSimulation}>
                 <Icon name="route" size={17} />
                 Chạy lại
               </button>
@@ -629,8 +849,8 @@ export default function App() {
         <div className="drive" role="dialog" aria-label="Chế độ lái xe">
           <header className="drive__top">
             <div>
-              <span className="drive__eyebrow">Chế độ lái xe · Mô phỏng</span>
-              <strong>{SIM_ROUTE.start.short} → {SIM_ROUTE.end.short}</strong>
+              <span className="drive__eyebrow">Chế độ lái xe · {isTripSim ? 'Tuyến OSM' : 'Mô phỏng'}</span>
+              <strong>{simData.start.short} → {simData.end.short}</strong>
             </div>
           </header>
 
@@ -638,7 +858,7 @@ export default function App() {
             <div className="drive__done">
               <span className="drive__done-icon"><Icon name="route" size={30} /></span>
               <h2>Đã đến nơi</h2>
-              <p>{SIM_ROUTE.end.place} · {n1(SIM_RUN.totalKm)} km · {n1(SIM_RUN.totalSec / 60)} phút</p>
+              <p>{simData.end.place} · {n1(simRunData.totalKm)} km · {n1(simRunData.totalSec / 60)} phút</p>
             </div>
           ) : (
             <>
@@ -692,10 +912,10 @@ export default function App() {
                       <span style={{ width: `${Math.min(100, Math.round((simTick?.progress ?? 0) * 100))}%` }} />
                     </div>
                     <div className="drive__meta">
-                      <span>{n1(simTick?.km ?? 0)} / {n1(SIM_RUN.totalKm)} km</span>
+                      <span>{n1(simTick?.km ?? 0)} / {n1(simRunData.totalKm)} km</span>
                       <span>
-                        còn {n1(Math.max(0, SIM_RUN.totalKm - (simTick?.km ?? 0)))} km ·{' '}
-                        {Math.max(1, Math.ceil((simTick?.remainingSec ?? SIM_RUN.totalSec) / 60))} phút
+                        còn {n1(Math.max(0, simRunData.totalKm - (simTick?.km ?? 0)))} km ·{' '}
+                        {Math.max(1, Math.ceil((simTick?.remainingSec ?? simRunData.totalSec) / 60))} phút
                       </span>
                     </div>
                   </div>
@@ -708,7 +928,7 @@ export default function App() {
           <footer className="drive__controls">
             {simDone ? (
               <>
-                <button className="drive__btn drive__btn--primary" onClick={startSimulation}>Chạy lại</button>
+                <button className="drive__btn drive__btn--primary" onClick={restartSimulation}>Chạy lại</button>
                 <button className="drive__btn" onClick={() => setShowSimReport(true)}>Xem báo cáo</button>
               </>
             ) : (

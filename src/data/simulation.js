@@ -2,6 +2,8 @@
 // Tuyến đường lấy từ OSRM công khai. Giới hạn tốc độ, biển báo, đèn tín hiệu và
 // chỉ dẫn làn lấy từ OpenStreetMap thật (xem src/data/simulation-osm.js, tạo bởi
 // scripts/lay-du-lieu-osm.mjs). Đoạn OSM thiếu maxspeed dùng mức mặc định, ghi rõ nguồn.
+// Bộ máy mô phỏng dùng chung cho cả tuyến cố định này và tuyến toàn quốc
+// (xem src/data/nationalRoute.js, hàm createSimRunner).
 
 import { haversine } from './traffic.js'
 import { SIM_OSM } from './simulation-osm.js'
@@ -56,109 +58,11 @@ const DT = 1 // giây
 export const SIM_TIME_SCALE = 36 // 1 giây thực = 36 giây mô phỏng
 
 const rad = (d) => (d * Math.PI) / 180
-const cum = [0]
-for (let i = 1; i < SIM_ROUTE.coords.length; i += 1) {
-  cum.push(cum[i - 1] + haversine(SIM_ROUTE.coords[i - 1], SIM_ROUTE.coords[i]))
-}
-const TOTAL_M = cum[cum.length - 1]
 
 function bearing(a, b) {
   const y = Math.sin(rad(b[0] - a[0])) * Math.cos(rad(b[1]))
   const x = Math.cos(rad(a[1])) * Math.sin(rad(b[1])) - Math.sin(rad(a[1])) * Math.cos(rad(b[1])) * Math.cos(rad(b[0] - a[0]))
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360
-}
-
-// Vị trí và hướng tại km trên cung đường (nội suy tuyến tính).
-function simPointAt(km) {
-  const target = Math.max(0, Math.min(TOTAL_M, km * 1000))
-  let lo = 0
-  let hi = cum.length - 1
-  while (lo < hi - 1) {
-    const mid = (lo + hi) >> 1
-    if (cum[mid] <= target) lo = mid
-    else hi = mid
-  }
-  const a = SIM_ROUTE.coords[lo]
-  const b = SIM_ROUTE.coords[hi]
-  const span = cum[hi] - cum[lo] || 1
-  const f = Math.max(0, Math.min(1, (target - cum[lo]) / span))
-  return {
-    coords: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f],
-    bearing: bearing(a, b)
-  }
-}
-
-function simSegmentAt(km) {
-  const segs = SIM_ROUTE.segments
-  for (let i = 0; i < segs.length; i += 1) {
-    if (km >= segs[i].fromKm && km < segs[i].toKm) return i
-  }
-  return segs.length - 1
-}
-
-let cachedRun = null
-
-// Chạy mô phỏng một lần (bước 1 giây) và trả về mốc thời gian, thống kê.
-export function getSimulationRun() {
-  if (cachedRun) return cachedRun
-  const distanceKm = TOTAL_M / 1000
-  const samples = [{ t: 0, km: 0, speed: 0 }]
-  let t = 0
-  let km = 0
-  let v = 0 // m/s
-  let brakingFor = -1 // chỉ số đoạn đang giảm tốc tới giới hạn thấp hơn
-
-  while (km < distanceKm - 0.0005) {
-    const idx = simSegmentAt(km)
-    const seg = SIM_ROUTE.segments[idx]
-    let target = seg.limit / 3.6
-    if (brakingFor !== idx) brakingFor = -1
-    // Chuẩn bị giảm tốc trước khi vào đoạn có giới hạn thấp hơn; đã bắt đầu giảm thì giữ tới đoạn đó.
-    const next = SIM_ROUTE.segments[idx + 1]
-    if (next && next.limit < seg.limit) {
-      const remaining = (next.fromKm - km) * 1000
-      const vNext = next.limit / 3.6
-      const brakeDist = (v * v - vNext * vNext) / (2 * DECEL)
-      if (brakingFor === idx || (v > vNext && remaining <= brakeDist + v * DT)) brakingFor = idx
-      if (brakingFor === idx) target = vNext
-    }
-    if (v < target) v = Math.min(target, v + ACCEL * DT)
-    else if (v > target) v = Math.max(target, v - DECEL * DT)
-
-    km = Math.min(distanceKm, km + (v * DT) / 1000)
-    t += DT
-    const atEnd = km >= distanceKm - 0.0005
-    samples.push({ t, km: atEnd ? distanceKm : km, speed: atEnd ? 0 : v * 3.6 })
-  }
-
-  const totalSec = t
-  const crossTime = (kmMark) => {
-    if (kmMark <= 0) return 0
-    for (let i = 1; i < samples.length; i += 1) {
-      if (samples[i].km >= kmMark) {
-        const a = samples[i - 1]
-        const b = samples[i]
-        const span = b.km - a.km || 1
-        return a.t + ((kmMark - a.km) / span) * (b.t - a.t)
-      }
-    }
-    return totalSec
-  }
-  const segments = SIM_ROUTE.segments.map((seg) => {
-    const span = Math.max(1, crossTime(seg.toKm) - crossTime(seg.fromKm))
-    return { ...seg, timeSec: span, avgKmh: ((seg.toKm - seg.fromKm) / (span / 3600)) }
-  })
-  const topKmh = samples.reduce((m, s) => Math.max(m, s.speed), 0)
-
-  cachedRun = {
-    samples,
-    totalSec,
-    totalKm: distanceKm,
-    avgKmh: distanceKm / (totalSec / 3600),
-    topKmh,
-    segments
-  }
-  return cachedRun
 }
 
 function findSample(samples, tSec) {
@@ -172,30 +76,157 @@ function findSample(samples, tSec) {
   return [samples[lo], samples[hi]]
 }
 
-// Trạng thái mô phỏng tại thời điểm tSec (km, tốc độ, giới hạn, biển kế tiếp...).
-export function simStateAt(tSec) {
-  const run = getSimulationRun()
-  const tt = Math.max(0, Math.min(run.totalSec, tSec))
-  const [a, b] = findSample(run.samples, tt)
-  const span = b.t - a.t || 1
-  const f = Math.max(0, Math.min(1, (tt - a.t) / span))
-  const km = a.km + (b.km - a.km) * f
-  const speed = a.speed + (b.speed - a.speed) * f
-  const idx = simSegmentAt(km)
-  const seg = SIM_ROUTE.segments[idx]
-  const nextSign = SIM_ROUTE.signs.find((s) => s.km > km + 0.015) ?? null
-  const nextLane = SIM_ROUTE.lanes.find((l) => l.km > km + 0.02) ?? null
-  const point = simPointAt(km)
-  return {
-    km,
-    speed,
-    limit: seg.limit,
-    road: seg.road,
-    progress: km / run.totalKm,
-    remainingSec: Math.max(0, run.totalSec - tt),
-    coords: point.coords,
-    bearing: point.bearing,
-    nextSign: nextSign ? { ...nextSign, remaining: (nextSign.km - km) * 1000 } : null,
-    lane: nextLane ? { ...nextLane, remaining: (nextLane.km - km) * 1000 } : null
+// Dựng bộ chạy mô phỏng cho một tuyến bất kỳ: { coords, segments, signs, lanes }.
+// Trả về { run, stateAt } để bản đồ và HUD dùng chung.
+export function createSimRunner(route) {
+  const coords = route.coords
+  const cum = [0]
+  for (let i = 1; i < coords.length; i += 1) {
+    cum.push(cum[i - 1] + haversine(coords[i - 1], coords[i]))
   }
+  const TOTAL_M = cum[cum.length - 1]
+  const distanceKm = TOTAL_M / 1000
+  const segs = route.segments
+  const signs = route.signs ?? []
+  const lanes = route.lanes ?? []
+
+  // Vị trí và hướng tại km trên cung đường (nội suy tuyến tính).
+  function pointAt(km) {
+    const target = Math.max(0, Math.min(TOTAL_M, km * 1000))
+    let lo = 0
+    let hi = cum.length - 1
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1
+      if (cum[mid] <= target) lo = mid
+      else hi = mid
+    }
+    const a = coords[lo]
+    const b = coords[hi]
+    const span = cum[hi] - cum[lo] || 1
+    const f = Math.max(0, Math.min(1, (target - cum[lo]) / span))
+    return {
+      coords: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f],
+      bearing: bearing(a, b)
+    }
+  }
+
+  function segmentAt(km) {
+    for (let i = 0; i < segs.length; i += 1) {
+      if (km >= segs[i].fromKm && km < segs[i].toKm) return i
+    }
+    return segs.length - 1
+  }
+
+  // Chạy mô phỏng một lần (bước 1 giây) và trả về mốc thời gian, thống kê.
+  function computeRun() {
+    const samples = [{ t: 0, km: 0, speed: 0 }]
+    let t = 0
+    let km = 0
+    let v = 0 // m/s
+    let brakingFor = -1 // chỉ số đoạn đang giảm tốc tới giới hạn thấp hơn
+
+    while (km < distanceKm - 0.0005) {
+      const idx = segmentAt(km)
+      const seg = segs[idx]
+      let target = seg.limit / 3.6
+      if (brakingFor !== idx) brakingFor = -1
+      // Chuẩn bị giảm tốc trước khi vào đoạn có giới hạn thấp hơn; đã bắt đầu giảm thì giữ tới đoạn đó.
+      const next = segs[idx + 1]
+      if (next && next.limit < seg.limit) {
+        const remaining = (next.fromKm - km) * 1000
+        const vNext = next.limit / 3.6
+        const brakeDist = (v * v - vNext * vNext) / (2 * DECEL)
+        if (brakingFor === idx || (v > vNext && remaining <= brakeDist + v * DT)) brakingFor = idx
+        if (brakingFor === idx) target = vNext
+      }
+      if (v < target) v = Math.min(target, v + ACCEL * DT)
+      else if (v > target) v = Math.max(target, v - DECEL * DT)
+
+      const nextKm = Math.min(distanceKm, km + (v * DT) / 1000)
+      // Đoạn rất ngắn (vài chục mét) có thể khiến bước 1 giây vượt nhẹ giới hạn mới:
+      // khi vừa chạm đoạn giới hạn thấp hơn thì hạ tốc độ về đúng giới hạn đó.
+      if (nextKm > km && nextKm < distanceKm) {
+        const entered = segs[segmentAt(nextKm)]
+        if (entered && entered.limit < seg.limit) v = Math.min(v, entered.limit / 3.6)
+      }
+      km = nextKm
+      t += DT
+      const atEnd = km >= distanceKm - 0.0005
+      samples.push({ t, km: atEnd ? distanceKm : km, speed: atEnd ? 0 : v * 3.6 })
+    }
+
+    const totalSec = t
+    const crossTime = (kmMark) => {
+      if (kmMark <= 0) return 0
+      for (let i = 1; i < samples.length; i += 1) {
+        if (samples[i].km >= kmMark) {
+          const a = samples[i - 1]
+          const b = samples[i]
+          const span = b.km - a.km || 1
+          return a.t + ((kmMark - a.km) / span) * (b.t - a.t)
+        }
+      }
+      return totalSec
+    }
+    const segments = segs.map((seg) => {
+      const span = Math.max(1, crossTime(seg.toKm) - crossTime(seg.fromKm))
+      return { ...seg, timeSec: span, avgKmh: ((seg.toKm - seg.fromKm) / (span / 3600)) }
+    })
+    const topKmh = samples.reduce((m, s) => Math.max(m, s.speed), 0)
+
+    return {
+      samples,
+      totalSec,
+      totalKm: distanceKm,
+      avgKmh: distanceKm / (totalSec / 3600),
+      topKmh,
+      segments
+    }
+  }
+
+  const run = computeRun()
+
+  // Trạng thái mô phỏng tại thời điểm tSec (km, tốc độ, giới hạn, biển kế tiếp...).
+  function stateAt(tSec) {
+    const tt = Math.max(0, Math.min(run.totalSec, tSec))
+    const [a, b] = findSample(run.samples, tt)
+    const span = b.t - a.t || 1
+    const f = Math.max(0, Math.min(1, (tt - a.t) / span))
+    const km = a.km + (b.km - a.km) * f
+    const speed = a.speed + (b.speed - a.speed) * f
+    const idx = segmentAt(km)
+    const seg = segs[idx]
+    const nextSign = signs.find((s) => s.km > km + 0.015) ?? null
+    const nextLane = lanes.find((l) => l.km > km + 0.02) ?? null
+    const point = pointAt(km)
+    return {
+      km,
+      speed,
+      limit: seg.limit,
+      road: seg.road,
+      progress: km / run.totalKm,
+      remainingSec: Math.max(0, run.totalSec - tt),
+      coords: point.coords,
+      bearing: point.bearing,
+      nextSign: nextSign ? { ...nextSign, remaining: (nextSign.km - km) * 1000 } : null,
+      lane: nextLane ? { ...nextLane, remaining: (nextLane.km - km) * 1000 } : null
+    }
+  }
+
+  return { run, stateAt }
+}
+
+let demoRunner = null
+function getDemoRunner() {
+  if (!demoRunner) demoRunner = createSimRunner(SIM_ROUTE)
+  return demoRunner
+}
+
+// Tương thích với báo cáo mô phỏng cố định và MapCanvas cũ.
+export function getSimulationRun() {
+  return getDemoRunner().run
+}
+
+export function simStateAt(tSec) {
+  return getDemoRunner().stateAt(tSec)
 }
